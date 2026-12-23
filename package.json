@@ -1,0 +1,19 @@
+{
+  "name": "threejs-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Modular Three.js 0.187.0 WebGPU + TSL dynamic web studio powered by threejs.cc skills",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "deploy": "npm run build && node scripts/deploy-gh-pages.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}
