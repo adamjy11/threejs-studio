@@ -1,11 +1,7 @@
-import { kineticAtelierScene } from './kineticAtelier.js';
-import { tslWaveFieldScene } from './tslWaveField.js';
+import { oceanLighthouseScene } from './oceanLighthouse.js';
 
-// Register every dynamic web scene / theme module here.
-// When you decide on a new theme, create src/scenes/<theme>.js and add it to this array.
 export const SCENES = [
-  kineticAtelierScene,
-  tslWaveFieldScene,
+  oceanLighthouseScene,
 ];
 
 export function getSceneById(id) {

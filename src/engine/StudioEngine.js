@@ -3,32 +3,6 @@ import { pass } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { disposeObject3D } from './dispose.js';
-import { MOOD_PALETTES } from '../materials/tslPresets.js';
-
-function createDarkStudioEnvironment() {
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x04060d);
-
-  // Sculpted dark studio enclosure with crisp high-contrast softbox panels for jewel-like reflections
-  const panels = [
-    { pos: [0, 8, 2], rot: [Math.PI / 2, 0, 0], size: [10, 4], color: 0xe6f0ff, intensity: 4.2 },
-    { pos: [-9, 3.5, 4], rot: [0, Math.PI / 2.4, 0], size: [7, 4.5], color: 0x6ba5ff, intensity: 3.4 },
-    { pos: [9, 2.8, -3], rot: [0, -Math.PI / 2.2, 0], size: [7, 4], color: 0xc084fc, intensity: 3.0 },
-    { pos: [0, 1.5, -10], rot: [0, 0, 0], size: [12, 2.2], color: 0x38e8d5, intensity: 2.2 },
-  ];
-
-  for (const p of panels) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(p.color).multiplyScalar(p.intensity),
-      side: THREE.DoubleSide,
-    });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(p.size[0], p.size[1]), mat);
-    mesh.position.set(...p.pos);
-    mesh.rotation.set(...p.rot);
-    envScene.add(mesh);
-  }
-  return envScene;
-}
 
 export class StudioEngine {
   constructor(container) {
@@ -40,7 +14,7 @@ export class StudioEngine {
     this.camera = null;
     this.controls = null;
     this.timer = null;
-    this.envRenderTarget = null;
+    this.pmrem = null;
 
     this.activeSceneDef = null;
     this.activeInstance = null;
@@ -49,8 +23,9 @@ export class StudioEngine {
     this.state = {
       paused: false,
       speed: 1.0,
-      bloomStrength: 0.48,
+      bloomStrength: 0.34,
       mood: 'aurora',
+      cameraPreset: null,
       autoRotate: true,
       backend: 'WebGPU',
       fps: 60,
@@ -59,6 +34,7 @@ export class StudioEngine {
     this.pointer = new THREE.Vector2(0, 0);
     this.pointerTarget = new THREE.Vector2(0, 0);
     this.elapsed = 0;
+    this._cameraAnim = null;
     this._fpsFrames = 0;
     this._fpsLastTime = performance.now();
     this._listeners = new Set();
@@ -88,35 +64,28 @@ export class StudioEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(MOOD_PALETTES[this.state.mood].bg);
-    this.scene.fog = new THREE.FogExp2(MOOD_PALETTES[this.state.mood].fog, 0.032);
+    this.scene.background = new THREE.Color('#071422');
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
 
-    // Procedural dark studio softbox IBL: crisp highlights on metal/glass without washing out dark floors
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const studioEnv = createDarkStudioEnvironment();
-    this.envRenderTarget = pmrem.fromScene(studioEnv, 0.035);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.95;
-    disposeObject3D(studioEnv);
-    pmrem.dispose();
-
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 160);
-    this.camera.position.set(0, 2.2, 8.2);
+    this.camera = new THREE.PerspectiveCamera(48, width / height, 0.2, 1800);
+    this.camera.position.set(40, 10.2, 46);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
     this.controls.autoRotate = this.state.autoRotate;
-    this.controls.autoRotateSpeed = 0.55;
-    this.controls.minDistance = 2.6;
-    this.controls.maxDistance = 24;
-    this.controls.maxPolarAngle = Math.PI * 0.49;
+    this.controls.autoRotateSpeed = 0.2;
+    this.controls.minDistance = 14;
+    this.controls.maxDistance = 130;
+    this.controls.maxPolarAngle = Math.PI * 0.486;
+    this.controls.addEventListener('start', () => {
+      this._cameraAnim = null;
+    });
 
-    // WebGPU/TSL native RenderPipeline with subtle bloom
     this.renderPipeline = new THREE.RenderPipeline(this.renderer);
     const scenePass = pass(this.scene, this.camera);
     const scenePassColor = scenePass.getTextureNode('output');
-    this.bloomNode = bloom(scenePassColor, this.state.bloomStrength, 0.42, 0.78);
+    this.bloomNode = bloom(scenePassColor, this.state.bloomStrength, 0.42, 0.88);
     this.renderPipeline.outputNode = scenePassColor.add(this.bloomNode);
 
     this.timer = new THREE.Timer();
@@ -147,7 +116,7 @@ export class StudioEngine {
     for (const fn of this._listeners) fn(snap);
   }
 
-  mountScene(sceneDef) {
+  mountScene(sceneDef, assets = null) {
     if (this.activeGroup) {
       this.activeInstance?.dispose?.();
       this.scene.remove(this.activeGroup);
@@ -156,16 +125,40 @@ export class StudioEngine {
       this.activeInstance = null;
     }
 
+    this._cameraAnim = null;
+    this.renderer.toneMappingExposure = sceneDef.exposure ?? 1.08;
+    this.controls.minDistance = sceneDef.controls?.minDistance ?? 14;
+    this.controls.maxDistance = sceneDef.controls?.maxDistance ?? 130;
+    this.controls.maxPolarAngle = sceneDef.controls?.maxPolarAngle ?? Math.PI * 0.486;
+    this.controls.autoRotateSpeed = sceneDef.controls?.autoRotateSpeed ?? 0.2;
+    this.camera.fov = sceneDef.fov ?? 48;
+    this.camera.updateProjectionMatrix();
+
+    const moods = sceneDef.moods || [];
+    const defaultMood = sceneDef.defaultMood || moods[0]?.id || 'aurora';
+    this.state.mood = moods.some((m) => m.id === this.state.mood) ? this.state.mood : defaultMood;
+    this.state.cameraPreset = sceneDef.cameraPresets?.[0]?.id ?? null;
+
+    if (typeof sceneDef.defaultBloom === 'number') {
+      this.state.bloomStrength = sceneDef.defaultBloom;
+      if (this.bloomNode?.strength) {
+        this.bloomNode.strength.value = this.state.bloomStrength;
+      }
+    }
+
     const group = new THREE.Group();
     group.name = `scene:${sceneDef.id}`;
-    const palette = MOOD_PALETTES[this.state.mood] || MOOD_PALETTES.aurora;
+    const palette = moods.find((m) => m.id === this.state.mood) || moods[0];
 
     const instance = sceneDef.create({
       group,
       scene: this.scene,
       camera: this.camera,
       controls: this.controls,
+      renderer: this.renderer,
+      pmrem: this.pmrem,
       palette,
+      assets,
     });
 
     this.scene.add(group);
@@ -173,31 +166,54 @@ export class StudioEngine {
     this.activeGroup = group;
     this.activeInstance = instance;
 
-    this.resetCamera();
+    this.resetCamera(false);
     this.setMood(this.state.mood);
     this.setSpeed(this.state.speed);
     this._emit();
   }
 
-  resetCamera() {
-    const pose = this.activeSceneDef?.camera;
-    if (pose) {
-      this.camera.position.set(...pose.position);
-      this.controls.target.set(...(pose.target ?? [0, 0, 0]));
-    } else {
-      this.camera.position.set(0, 2.2, 8.2);
-      this.controls.target.set(0, 0, 0);
+  flyToCamera(position, target, presetId = null, smooth = true) {
+    this.state.cameraPreset = presetId;
+    if (!smooth) {
+      this._cameraAnim = null;
+      this.camera.position.set(...position);
+      this.controls.target.set(...target);
+      this.controls.update();
+      this._emit();
+      return;
     }
-    this.controls.update();
+    this._cameraAnim = {
+      fromPos: this.camera.position.clone(),
+      toPos: new THREE.Vector3(...position),
+      fromTarget: this.controls.target.clone(),
+      toTarget: new THREE.Vector3(...target),
+      progress: 0,
+      duration: 1.15,
+    };
+    this._emit();
+  }
+
+  selectCameraPreset(presetId) {
+    const preset = this.activeSceneDef?.cameraPresets?.find((p) => p.id === presetId);
+    if (!preset) return;
+    this.flyToCamera(preset.position, preset.target ?? [0, 0, 0], preset.id, true);
+  }
+
+  resetCamera(smooth = true) {
+    const firstPreset = this.activeSceneDef?.cameraPresets?.[0];
+    const pose = firstPreset || this.activeSceneDef?.camera;
+    if (pose) {
+      this.flyToCamera(pose.position, pose.target ?? [0, 0, 0], firstPreset?.id ?? null, smooth);
+    }
   }
 
   setMood(moodId) {
-    const palette = MOOD_PALETTES[moodId];
+    const moods = this.activeSceneDef?.moods || [];
+    const palette = moods.find((m) => m.id === moodId);
     if (!palette) return;
     this.state.mood = moodId;
-    this.scene.background = new THREE.Color(palette.bg);
-    if (this.scene.fog) {
-      this.scene.fog.color.set(palette.fog);
+    if (palette.fogColor && this.scene.fog) {
+      this.scene.fog.color.set(palette.fogColor);
     }
     this.activeInstance?.setMood?.(palette);
     this._emit();
@@ -252,14 +268,33 @@ export class StudioEngine {
 
     this.pointer.lerp(this.pointerTarget, 0.08);
 
+    if (this._cameraAnim) {
+      const a = this._cameraAnim;
+      a.progress = Math.min(1, a.progress + rawDelta / a.duration);
+      const ease = 1 - Math.pow(1 - a.progress, 3);
+      this.camera.position.lerpVectors(a.fromPos, a.toPos, ease);
+      this.controls.target.lerpVectors(a.fromTarget, a.toTarget, ease);
+      if (a.progress >= 1) this._cameraAnim = null;
+    }
+
+    this.controls.update();
+
     this.activeInstance?.update?.({
       delta,
+      rawDelta,
       elapsed: this.elapsed,
       pointer: this.pointer,
       camera: this.camera,
+      renderer: this.renderer,
     });
 
-    this.controls.update();
+    this.activeInstance?.beforeRender?.({
+      renderer: this.renderer,
+      camera: this.camera,
+      delta,
+      elapsed: this.elapsed,
+    });
+
     this.renderPipeline.render();
 
     this._fpsFrames += 1;
@@ -282,7 +317,7 @@ export class StudioEngine {
       disposeObject3D(this.activeGroup);
     }
     this.controls?.dispose();
-    this.envRenderTarget?.dispose();
+    this.pmrem?.dispose();
     this.renderer?.dispose();
   }
 }
